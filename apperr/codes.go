@@ -1,60 +1,90 @@
-// Package apperr defines the application's error codes, their categories,
-// client-safe messages and HTTP statuses. Every code lives in one table.
+// Package apperr is the application error model:
+//
+//   - a fixed set of categories, each mapped to exactly one HTTP status;
+//   - stable, machine-readable error codes;
+//   - client-safe messages kept apart from internal causes;
+//   - helpers (Wrap, Join, From) that keep the original error chain intact.
+//
+// It does not depend on Gin, so services and repositories can use it freely.
 package apperr
 
 import "net/http"
 
-// Category groups codes for dashboards, alerts and client handling.
+// Category is the kind of failure. The category alone decides the HTTP
+// status, so handlers never choose a status themselves.
 type Category string
 
 const (
-	CategoryValidation Category = "validation"
-	CategoryAuth       Category = "auth"
-	CategoryNotFound   Category = "not_found"
-	CategoryConflict   Category = "conflict"
-	CategoryRateLimit  Category = "rate_limit"
-	CategoryDependency Category = "dependency"
-	CategoryTimeout    Category = "timeout"
-	CategoryInternal   Category = "internal"
+	CategoryValidation         Category = "VALIDATION_ERROR"
+	CategoryInvalidRequest     Category = "INVALID_REQUEST"
+	CategoryUnauthorized       Category = "UNAUTHORIZED"
+	CategoryForbidden          Category = "FORBIDDEN"
+	CategoryNotFound           Category = "NOT_FOUND"
+	CategoryMethodNotAllowed   Category = "METHOD_NOT_ALLOWED"
+	CategoryConflict           Category = "CONFLICT"
+	CategoryBusiness           Category = "BUSINESS_ERROR"
+	CategoryRateLimited        Category = "RATE_LIMITED"
+	CategoryInternal           Category = "INTERNAL_ERROR"
+	CategoryDependency         Category = "DEPENDENCY_ERROR"
+	CategoryServiceUnavailable Category = "SERVICE_UNAVAILABLE"
+	CategoryUpstreamTimeout    Category = "UPSTREAM_TIMEOUT"
 )
 
-// Code is a stable, machine-readable error identifier.
+// Code is a stable, machine-readable error code. Clients may branch on it,
+// so never rename a code once it is published.
 type Code string
 
+// Generic codes: one per category, used when no domain code applies.
+// Domain packages define their own codes, e.g. "PAYMENT_NOT_FOUND".
 const (
-	CodeInvalidInput  Code = "INVALID_INPUT"
-	CodeUnauthorized  Code = "UNAUTHORIZED"
-	CodeForbidden     Code = "FORBIDDEN"
-	CodeUserNotFound  Code = "USER_NOT_FOUND"
-	CodeConflict      Code = "CONFLICT"
-	CodeRateLimited   Code = "RATE_LIMITED"
-	CodeTimeout       Code = "TIMEOUT"
-	CodeDBUnavailable Code = "DB_UNAVAILABLE"
-	CodeInternal      Code = "INTERNAL"
+	CodeValidationFailed      Code = "VALIDATION_FAILED"
+	CodeInvalidRequest        Code = "INVALID_REQUEST"
+	CodeUnauthorized          Code = "UNAUTHORIZED"
+	CodeForbidden             Code = "FORBIDDEN"
+	CodeNotFound              Code = "NOT_FOUND"
+	CodeMethodNotAllowed      Code = "METHOD_NOT_ALLOWED"
+	CodeConflict              Code = "CONFLICT"
+	CodeBusinessRuleViolation Code = "BUSINESS_RULE_VIOLATION"
+	CodeRateLimited           Code = "RATE_LIMITED"
+	CodeInternal              Code = "INTERNAL_ERROR"
+	CodeDependencyFailed      Code = "DEPENDENCY_FAILED"
+	CodeServiceUnavailable    Code = "SERVICE_UNAVAILABLE"
+	CodeUpstreamTimeout       Code = "UPSTREAM_TIMEOUT"
+
+	// More specific codes used by this package and the HTTP layer.
+	CodePayloadTooLarge Code = "PAYLOAD_TOO_LARGE"
+	CodeRouteNotFound   Code = "ROUTE_NOT_FOUND"
+	CodeRequestCanceled Code = "REQUEST_CANCELED"
 )
 
-// Def describes one code. Message is safe to show to clients.
-type Def struct {
-	Code       Code
-	Category   Category
-	Message    string
-	HTTPStatus int
+// categoryInfo is everything derived from a category.
+type categoryInfo struct {
+	status  int
+	code    Code   // generic code for the category
+	message string // default client-safe message
 }
 
-var defs = map[Code]Def{
-	CodeInvalidInput:  {CodeInvalidInput, CategoryValidation, "Invalid request", http.StatusBadRequest},
-	CodeUnauthorized:  {CodeUnauthorized, CategoryAuth, "Authentication required", http.StatusUnauthorized},
-	CodeForbidden:     {CodeForbidden, CategoryAuth, "Access denied", http.StatusForbidden},
-	CodeUserNotFound:  {CodeUserNotFound, CategoryNotFound, "User not found", http.StatusNotFound},
-	CodeConflict:      {CodeConflict, CategoryConflict, "Resource already exists", http.StatusConflict},
-	CodeRateLimited:   {CodeRateLimited, CategoryRateLimit, "Too many requests", http.StatusTooManyRequests},
-	CodeTimeout:       {CodeTimeout, CategoryTimeout, "The request took too long", http.StatusGatewayTimeout},
-	CodeDBUnavailable: {CodeDBUnavailable, CategoryDependency, "Service temporarily unavailable", http.StatusServiceUnavailable},
-	CodeInternal:      {CodeInternal, CategoryInternal, "Something went wrong", http.StatusInternalServerError},
+// categories is the single category-to-HTTP-status mapping.
+var categories = map[Category]categoryInfo{
+	CategoryValidation:         {http.StatusBadRequest, CodeValidationFailed, "Request validation failed"},
+	CategoryInvalidRequest:     {http.StatusBadRequest, CodeInvalidRequest, "Invalid request"},
+	CategoryUnauthorized:       {http.StatusUnauthorized, CodeUnauthorized, "Authentication required"},
+	CategoryForbidden:          {http.StatusForbidden, CodeForbidden, "You do not have permission to perform this action"},
+	CategoryNotFound:           {http.StatusNotFound, CodeNotFound, "Resource not found"},
+	CategoryMethodNotAllowed:   {http.StatusMethodNotAllowed, CodeMethodNotAllowed, "Method not allowed"},
+	CategoryConflict:           {http.StatusConflict, CodeConflict, "The request conflicts with the current state"},
+	CategoryBusiness:           {http.StatusUnprocessableEntity, CodeBusinessRuleViolation, "The request violates a business rule"},
+	CategoryRateLimited:        {http.StatusTooManyRequests, CodeRateLimited, "Too many requests"},
+	CategoryInternal:           {http.StatusInternalServerError, CodeInternal, "An unexpected error occurred"},
+	CategoryDependency:         {http.StatusBadGateway, CodeDependencyFailed, "A downstream service failed"},
+	CategoryServiceUnavailable: {http.StatusServiceUnavailable, CodeServiceUnavailable, "Service temporarily unavailable"},
+	CategoryUpstreamTimeout:    {http.StatusGatewayTimeout, CodeUpstreamTimeout, "A downstream service timed out"},
 }
 
-// Lookup returns the definition for a code. ok is false for unknown codes.
-func Lookup(c Code) (Def, bool) {
-	d, ok := defs[c]
-	return d, ok
+// HTTPStatus returns the status for a category. Unknown categories get 500.
+func HTTPStatus(c Category) int {
+	if info, ok := categories[c]; ok {
+		return info.status
+	}
+	return http.StatusInternalServerError
 }
